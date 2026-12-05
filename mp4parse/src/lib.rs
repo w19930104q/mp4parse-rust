@@ -1840,24 +1840,64 @@ impl AvifContext {
     }
 
     pub fn spatial_extents_ptr(&self) -> Result<*const ImageSpatialExtentsProperty> {
-        if let Some(primary_item) = &self.primary_item {
-            match self
-                .item_properties
-                .get(primary_item.id, BoxType::ImageSpatialExtentsProperty)?
-            {
-                Some(ItemProperty::ImageSpatialExtents(ispe)) => Ok(ispe),
-                Some(other_property) => panic!("property key mismatch: {:?}", other_property),
-                None => {
-                    fail_with_status_if(
-                        self.strictness != ParseStrictness::Permissive,
-                        Status::IspeMissing,
-                    )?;
-                    Ok(std::ptr::null())
-                }
+        self.primary_item
+            .as_ref()
+            .map_or(Ok(std::ptr::null()), |item| {
+                self.item_spatial_extents_ptr(item)
+            })
+    }
+
+    /// Pointer to the alpha item's `ispe` property.
+    ///
+    /// The pointer is valid for the lifetime of this [`AvifContext`]. Returns
+    /// null when there is no alpha item or when permissive parsing accepted an
+    /// alpha item without `ispe`. Callers combine the alpha plane with the
+    /// primary color plane using the primary image's rotation and the display
+    /// dimensions from [`ImageRotation::display_dimensions`].
+    pub fn alpha_spatial_extents_ptr(&self) -> Result<*const ImageSpatialExtentsProperty> {
+        self.alpha_item
+            .as_ref()
+            .map_or(Ok(std::ptr::null()), |item| {
+                self.item_spatial_extents_ptr(item)
+            })
+    }
+
+    fn item_spatial_extents_ptr(
+        &self,
+        item: &AvifItem,
+    ) -> Result<*const ImageSpatialExtentsProperty> {
+        match self
+            .item_properties
+            .get(item.id, BoxType::ImageSpatialExtentsProperty)?
+        {
+            Some(ItemProperty::ImageSpatialExtents(ispe)) => Ok(ispe),
+            Some(other_property) => panic!("property key mismatch: {:?}", other_property),
+            None => {
+                fail_with_status_if(
+                    self.strictness != ParseStrictness::Permissive,
+                    Status::IspeMissing,
+                )?;
+                Ok(std::ptr::null())
             }
-        } else {
-            Ok(std::ptr::null())
         }
+    }
+
+    /// Display dimensions of the primary image after its `irot` rotation.
+    ///
+    /// Returns `None` when there is no primary item or no usable `ispe`
+    /// pointer, which can only happen in permissive parsing.
+    pub fn display_dimensions(&self) -> Result<Option<(u32, u32)>> {
+        let extents_ptr = self.spatial_extents_ptr()?;
+        if extents_ptr.is_null() {
+            return Ok(None);
+        }
+
+        // The pointer refers to a property owned by `self.item_properties`.
+        let extents = unsafe { &*extents_ptr };
+        let rotation = self.image_rotation()?;
+        Ok(Some(
+            rotation.display_dimensions(extents.width(), extents.height()),
+        ))
     }
 
     /// Returns None if there is no primary item or it has no associated NCLX colour boxes.
@@ -4031,8 +4071,20 @@ fn read_a1lx<T: Read>(src: &mut BMFFBox<T>) -> Result<AV1LayeredImageIndexing> {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageSpatialExtentsProperty {
-    image_width: u32,
-    image_height: u32,
+    pub image_width: u32,
+    pub image_height: u32,
+}
+
+impl ImageSpatialExtentsProperty {
+    /// Coded image width from the item's `ispe` property.
+    pub const fn width(self) -> u32 {
+        self.image_width
+    }
+
+    /// Coded image height from the item's `ispe` property.
+    pub const fn height(self) -> u32 {
+        self.image_height
+    }
 }
 
 /// Parse image spatial extents property
@@ -4245,7 +4297,7 @@ fn read_colr<T: Read>(
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Rotation in the positive (that is, anticlockwise) direction
 /// Visualized in terms of starting with (⥠) UPWARDS HARPOON WITH BARB LEFT FROM BAR
 /// similar to a DIGIT ONE (1)
@@ -4258,6 +4310,38 @@ pub enum ImageRotation {
     D180,
     /// ⥛  RIGHTWARDS HARPOON WITH BARB UP FROM BAR
     D270,
+}
+
+impl ImageRotation {
+    /// Number of anticlockwise quarter turns represented by `irot`.
+    pub const fn quarter_turns(self) -> u8 {
+        match self {
+            Self::D0 => 0,
+            Self::D90 => 1,
+            Self::D180 => 2,
+            Self::D270 => 3,
+        }
+    }
+
+    /// Whether the rotation exchanges the coded width and height.
+    pub const fn swaps_dimensions(self) -> bool {
+        matches!(self, Self::D90 | Self::D270)
+    }
+
+    /// Display dimensions after applying this rotation to coded `ispe`
+    /// dimensions.
+    ///
+    /// A 90 or 270 degree rotation maps a landscape coded image to a portrait
+    /// display image and vice versa. The direction does not affect the output
+    /// size. When combining a color item with its associated alpha item, both
+    /// decoded planes use the same display orientation and output geometry.
+    pub const fn display_dimensions(self, coded_width: u32, coded_height: u32) -> (u32, u32) {
+        if self.swaps_dimensions() {
+            (coded_height, coded_width)
+        } else {
+            (coded_width, coded_height)
+        }
+    }
 }
 
 /// Parse image rotation box

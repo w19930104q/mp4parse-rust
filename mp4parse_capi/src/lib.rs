@@ -560,6 +560,21 @@ pub struct Mp4parseAvifInfo {
     /// The track ID of the alpha track, will be 0 if no alpha track is present.
     pub alpha_track_id: u32,
     pub alpha_track_bit_depth: u8,
+
+    /// The alpha item's coded spatial extents (`ispe`), or null when there is
+    /// no alpha item or permissive parsing did not retain an `ispe` property.
+    ///
+    /// This is the coded size of the alpha payload. For a rotated still
+    /// image, apply [`Mp4parseAvifInfo::image_rotation`] to both the color and
+    /// alpha planes and use [`Mp4parseAvifInfo::display_width`] and
+    /// [`Mp4parseAvifInfo::display_height`] as the combined display size.
+    pub alpha_spatial_extents: *const mp4parse::ImageSpatialExtentsProperty,
+    /// Combined display width after applying `image_rotation` to the primary
+    /// `spatial_extents`. Zero when the primary `ispe` is unavailable.
+    pub display_width: u32,
+    /// Combined display height after applying `image_rotation` to the primary
+    /// `spatial_extents`. Zero when the primary `ispe` is unavailable.
+    pub display_height: u32,
 }
 
 #[repr(C)]
@@ -1402,6 +1417,7 @@ pub unsafe extern "C" fn mp4parse_avif_get_info(
 
 fn mp4parse_avif_get_info_safe(parser: &Mp4parseAvifParser) -> mp4parse::Result<Mp4parseAvifInfo> {
     let context = parser.context();
+    let (display_width, display_height) = context.display_dimensions()?.unwrap_or((0, 0));
     let info = Mp4parseAvifInfo {
         premultiplied_alpha: context.premultiplied_alpha,
         major_brand: context.major_brand.value,
@@ -1445,6 +1461,9 @@ fn mp4parse_avif_get_info_safe(parser: &Mp4parseAvifParser) -> mp4parse::Result<
         color_track_bit_depth: 0,
         alpha_track_id: 0,
         alpha_track_bit_depth: 0,
+        alpha_spatial_extents: context.alpha_spatial_extents_ptr()?,
+        display_width,
+        display_height,
     };
 
     fn get_bit_depth(data: &[u8]) -> u8 {

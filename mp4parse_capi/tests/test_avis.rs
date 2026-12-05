@@ -41,6 +41,9 @@ fn default_avif_info() -> Mp4parseAvifInfo {
         color_track_bit_depth: Default::default(),
         alpha_track_id: Default::default(),
         alpha_track_bit_depth: Default::default(),
+        alpha_spatial_extents: std::ptr::null(),
+        display_width: 0,
+        display_height: 0,
     }
 }
 
@@ -350,6 +353,43 @@ fn empty_avif_byte_slices_use_null_pointers() {
         if info.icc_colour_information.length == 0 {
             assert!(info.icc_colour_information.data.is_null());
         }
+
+        mp4parse_avif_free(parser);
+    }
+}
+
+/// The fixture has a 512x256 color item and a 512x256 alpha item, with an
+/// essential 90-degree anticlockwise `irot` associated only with the color
+/// item. The combined display geometry must swap the coded dimensions and
+/// expose the alpha item's own `ispe` so both planes can be rotated together.
+#[test]
+fn rotated_alpha_reports_aligned_layer_geometry() {
+    let (parser, info) = unsafe { parse_file_and_get_info("tests/rotated-alpha-color-only.avif") };
+
+    unsafe {
+        assert!(info.has_primary_item);
+        assert!(info.has_alpha_item);
+        assert!(!info.spatial_extents.is_null());
+        assert!(!info.alpha_spatial_extents.is_null());
+
+        let color_extents = &*info.spatial_extents;
+        let alpha_extents = &*info.alpha_spatial_extents;
+        assert_eq!(color_extents.image_width, 512);
+        assert_eq!(color_extents.image_height, 256);
+        assert_eq!(alpha_extents.image_width, 512);
+        assert_eq!(alpha_extents.image_height, 256);
+        assert_eq!(info.image_rotation, mp4parse::ImageRotation::D90);
+        assert_eq!(info.display_width, 256);
+        assert_eq!(info.display_height, 512);
+        // This fixture shares one `ispe` property index between both items.
+        assert_eq!(info.spatial_extents, info.alpha_spatial_extents);
+
+        let mut info_again = default_avif_info();
+        let rv = mp4parse_avif_get_info(parser, &mut info_again);
+        assert_eq!(rv, Mp4parseStatus::Ok);
+        assert_eq!(info_again.alpha_spatial_extents, info.alpha_spatial_extents);
+        assert_eq!(info_again.display_width, info.display_width);
+        assert_eq!(info_again.display_height, info.display_height);
 
         mp4parse_avif_free(parser);
     }

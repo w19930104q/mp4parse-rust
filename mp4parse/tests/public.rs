@@ -34,6 +34,13 @@ static IMAGE_AVIF: &str = "tests/valid.avif";
 static IMAGE_AVIF_EXTENTS: &str = "tests/multiple-extents.avif";
 static IMAGE_AVIF_ALPHA: &str = "tests/valid-alpha.avif";
 static IMAGE_AVIF_ALPHA_PREMULTIPLIED: &str = "tests/1x1-black-alpha-50pct-premultiplied.avif";
+/// 512x256 color and alpha items with `irot=1` (90° anticlockwise) associated
+/// only with the color item. This is the legacy encoder shape where the alpha
+/// layer must follow the primary image's display orientation.
+static IMAGE_AVIF_ROTATED_ALPHA_COLOR_ONLY: &str = "tests/rotated-alpha-color-only.avif";
+/// The same geometry with the shared `irot` property also associated with the
+/// alpha item.
+static IMAGE_AVIF_ROTATED_ALPHA_MATCHING: &str = "tests/rotated-alpha-matching-orientation.avif";
 static IMAGE_AVIF_CORRUPT: &str = "tests/corrupt/bug-1655846.avif";
 static IMAGE_AVIF_CORRUPT_2: &str = "tests/corrupt/bug-1661347.avif";
 static IMAGE_AVIF_IPMA_BAD_VERSION: &str = "tests/bad-ipma-version.avif";
@@ -999,6 +1006,98 @@ fn public_avif_alpha_premultiplied() {
         assert!(context.alpha_item_coded_data().is_some());
         assert!(context.premultiplied_alpha);
     });
+}
+
+#[test]
+fn public_avif_rotated_alpha_geometry() {
+    for path in [
+        IMAGE_AVIF_ROTATED_ALPHA_COLOR_ONLY,
+        IMAGE_AVIF_ROTATED_ALPHA_MATCHING,
+    ] {
+        for strictness in [
+            ParseStrictness::Permissive,
+            ParseStrictness::Normal,
+            ParseStrictness::Strict,
+        ] {
+            let input = &mut File::open(path).expect("Unknown file");
+            let context = mp4::read_avif(input, strictness)
+                .unwrap_or_else(|error| panic!("{} failed at {:?}: {:?}", path, strictness, error));
+
+            let color_ptr = context.spatial_extents_ptr().expect("primary ispe pointer");
+            let alpha_ptr = context
+                .alpha_spatial_extents_ptr()
+                .expect("alpha ispe pointer");
+            assert!(!color_ptr.is_null(), "{}: primary ispe", path);
+            assert!(!alpha_ptr.is_null(), "{}: alpha ispe", path);
+
+            // The fixtures share one `ispe` property index for both items.
+            assert_eq!(color_ptr, alpha_ptr, "{}: shared ispe pointer", path);
+
+            let color_extents = unsafe { &*color_ptr };
+            let alpha_extents = unsafe { &*alpha_ptr };
+            assert_eq!((color_extents.width(), color_extents.height()), (512, 256));
+            assert_eq!((alpha_extents.width(), alpha_extents.height()), (512, 256));
+
+            let rotation = context.image_rotation().expect("irot");
+            assert_eq!(rotation, mp4::ImageRotation::D90);
+            assert_eq!(
+                context.display_dimensions().expect("display geometry"),
+                Some((256, 512))
+            );
+            assert_eq!(
+                rotation.display_dimensions(color_extents.width(), color_extents.height()),
+                (256, 512)
+            );
+        }
+    }
+}
+
+#[test]
+fn public_avif_unrotated_alpha_geometry_unchanged() {
+    let input = &mut File::open(IMAGE_AVIF_ALPHA).expect("Unknown file");
+    let context = mp4::read_avif(input, ParseStrictness::Normal).expect("read_avif failed");
+
+    let color_ptr = context.spatial_extents_ptr().expect("primary ispe pointer");
+    let alpha_ptr = context
+        .alpha_spatial_extents_ptr()
+        .expect("alpha ispe pointer");
+    assert!(!color_ptr.is_null());
+    assert!(!alpha_ptr.is_null());
+    assert_eq!(context.image_rotation().unwrap(), mp4::ImageRotation::D0);
+
+    let color_extents = unsafe { &*color_ptr };
+    let alpha_extents = unsafe { &*alpha_ptr };
+    assert_eq!(context.display_dimensions().unwrap(), Some((1, 1)));
+    assert_eq!(
+        mp4::ImageRotation::D0.display_dimensions(color_extents.width(), color_extents.height()),
+        (1, 1)
+    );
+    assert_eq!((alpha_extents.width(), alpha_extents.height()), (1, 1));
+}
+
+#[test]
+fn public_avif_opaque_image_has_no_alpha_geometry() {
+    let input = &mut File::open(IMAGE_AVIF).expect("Unknown file");
+    let context = mp4::read_avif(input, ParseStrictness::Normal).expect("read_avif failed");
+
+    assert!(context.primary_item_is_present());
+    assert!(!context.alpha_item_is_present());
+    assert!(context.alpha_spatial_extents_ptr().unwrap().is_null());
+    assert!(!context.spatial_extents_ptr().unwrap().is_null());
+    assert!(context.display_dimensions().unwrap().is_some());
+}
+
+#[test]
+fn public_avif_missing_alpha_ispe_is_null_in_permissive_mode() {
+    let input = &mut File::open(IMAGE_AVIF_NO_ALPHA_ISPE).expect("Unknown file");
+    let context = mp4::read_avif(input, ParseStrictness::Permissive).expect("permissive parse");
+
+    assert!(context.alpha_item_is_present());
+    assert!(context
+        .alpha_spatial_extents_ptr()
+        .expect("permissive alpha ispe pointer")
+        .is_null());
+    assert!(context.spatial_extents_ptr().is_ok());
 }
 
 #[test]
