@@ -129,6 +129,14 @@ pub struct Indice {
     /// somewhat codec specific, but essentially amounts to if the sample is a
     /// key frame.
     pub sync: bool,
+    /// The 1-based index of the `stsd` sample description that describes this
+    /// sample. It is inherited from the `stsc` entry that maps the sample's
+    /// chunk. Consumers use `sample_description_index - 1` to index the
+    /// corresponding `Mp4parseTrack*SampleInfo` array.
+    ///
+    /// `create_sample_table` rejects an active index that is zero or outside
+    /// the track's `stsd` descriptions, so every returned index is resolvable.
+    pub sample_description_index: u32,
 }
 
 /// Create a vector of `Indice`s with the information about track samples.
@@ -144,6 +152,10 @@ pub fn create_sample_table(
         (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
         _ => return None,
     };
+    let sample_description_count = track
+        .stsd
+        .as_ref()
+        .map_or(0, |stsd| stsd.descriptions.len());
 
     // According to spec, no sync table means every sample is sync sample.
     let has_sync_table = track.stss.is_some();
@@ -163,14 +175,24 @@ pub fn create_sample_table(
     // With large numbers of samples, the cost of many allocations dominates,
     // so it's worth iterating twice to allocate sample_table just once.
     let total_sample_count = sample_to_chunk_iter(&stsc.samples, &stco.offsets)
-        .map(|(_, sample_counts)| sample_counts.to_usize())
+        .map(|(_, sample_counts, _)| sample_counts.to_usize())
         .try_fold(0usize, usize::checked_add)?
         .min(stsz_sample_count);
     let mut sample_table = TryVec::with_capacity(total_sample_count).ok()?;
 
-    'chunks: for i in sample_to_chunk_iter(&stsc.samples, &stco.offsets) {
-        let chunk_id = i.0 as usize;
-        let sample_counts = i.1;
+    'chunks: for (chunk_id, sample_counts, sample_description_index) in
+        sample_to_chunk_iter(&stsc.samples, &stco.offsets)
+    {
+        let chunk_id = chunk_id as usize;
+        if sample_description_index == 0
+            || sample_description_index as usize > sample_description_count
+        {
+            debug!(
+                "track {}: stsc sample description index {} is out of range for {} descriptions",
+                track.id, sample_description_index, sample_description_count
+            );
+            return None;
+        }
         let mut cur_position = match stco.offsets.get(chunk_id) {
             Some(&i) => i.into(),
             _ => return None,
@@ -200,6 +222,7 @@ pub fn create_sample_table(
                     start_offset,
                     end_offset,
                     sync: !has_sync_table,
+                    sample_description_index,
                     ..Default::default()
                 })
                 .ok()?;
@@ -411,6 +434,7 @@ fn sample_to_chunk_iter<'a>(
     SampleToChunkIterator {
         chunks: (0..0),
         sample_count: 0,
+        sample_description_index: 0,
         stsc_peek_iter: stsc_samples.as_slice().iter().peekable(),
         remain_chunk_count: stco_offsets
             .len()
@@ -422,14 +446,15 @@ fn sample_to_chunk_iter<'a>(
 struct SampleToChunkIterator<'a> {
     chunks: std::ops::Range<u32>,
     sample_count: u32,
+    sample_description_index: u32,
     stsc_peek_iter: std::iter::Peekable<std::slice::Iter<'a, SampleToChunk>>,
     remain_chunk_count: u32, // total chunk number from 'stco'.
 }
 
 impl Iterator for SampleToChunkIterator<'_> {
-    type Item = (u32, u32);
+    type Item = (u32, u32, u32);
 
-    fn next(&mut self) -> Option<(u32, u32)> {
+    fn next(&mut self) -> Option<(u32, u32, u32)> {
         let has_chunk = self.chunks.next().or_else(|| {
             self.chunks = self.locate();
             self.remain_chunk_count
@@ -445,7 +470,7 @@ impl Iterator for SampleToChunkIterator<'_> {
                 })
         });
 
-        has_chunk.map(|id| (id, self.sample_count))
+        has_chunk.map(|id| (id, self.sample_count, self.sample_description_index))
     }
 }
 
@@ -461,10 +486,12 @@ impl SampleToChunkIterator<'_> {
                 }
                 (Some(next), Some(peek)) if next.first_chunk > 0 && peek.first_chunk > 0 => {
                     self.sample_count = next.samples_per_chunk;
+                    self.sample_description_index = next.sample_description_index;
                     (next.first_chunk - 1)..(peek.first_chunk - 1)
                 }
                 (Some(next), None) if next.first_chunk > 0 => {
                     self.sample_count = next.samples_per_chunk;
+                    self.sample_description_index = next.sample_description_index;
                     // Total chunk number in 'stsc' could be different to 'stco',
                     // there could be more chunks at the last 'stsc' record.
                     match next.first_chunk.checked_add(self.remain_chunk_count) {
@@ -472,7 +499,10 @@ impl SampleToChunkIterator<'_> {
                         _ => 0..0,
                     }
                 }
-                _ => 0..0,
+                _ => {
+                    self.sample_description_index = 0;
+                    0..0
+                }
             };
         }
     }
@@ -559,4 +589,114 @@ fn track_time_overflow() {
         track_time_to_us(duration, scale),
         Some(Microseconds(100_079_991_719_000_000u64))
     );
+}
+
+#[cfg(test)]
+mod sample_description_mapping_tests {
+    use super::*;
+
+    fn sample_description_track(
+        description_count: usize,
+        stsc_entries: std::vec::Vec<(u32, u32, u32)>,
+        chunk_offsets: std::vec::Vec<u64>,
+        sample_count: u32,
+        sample_size: u32,
+    ) -> Track {
+        Track {
+            id: 1,
+            stsd: Some(SampleDescriptionBox {
+                descriptions: TryVec::from(
+                    (0..description_count)
+                        .map(|_| SampleEntry::Unknown)
+                        .collect::<std::vec::Vec<_>>(),
+                ),
+            }),
+            stts: Some(TimeToSampleBox {
+                samples: TryVec::from(vec![Sample {
+                    sample_count,
+                    sample_delta: 1000,
+                }]),
+            }),
+            stsc: Some(SampleToChunkBox {
+                samples: TryVec::from(
+                    stsc_entries
+                        .into_iter()
+                        .map(
+                            |(first_chunk, samples_per_chunk, sample_description_index)| {
+                                SampleToChunk {
+                                    first_chunk,
+                                    samples_per_chunk,
+                                    sample_description_index,
+                                }
+                            },
+                        )
+                        .collect::<std::vec::Vec<_>>(),
+                ),
+            }),
+            stsz: Some(SampleSizeBox {
+                sample_size,
+                sample_count,
+                sample_sizes: TryVec::from(std::vec::Vec::new()),
+            }),
+            stco: Some(ChunkOffsetBox {
+                offsets: TryVec::from(chunk_offsets),
+            }),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn sample_table_maps_each_chunk_to_its_sample_description() {
+        let track = sample_description_track(2, vec![(1, 1, 1), (2, 1, 2)], vec![100, 200], 2, 10);
+
+        let table = create_sample_table(&track, CheckedInteger(0)).expect("sample table");
+
+        assert_eq!(table.len(), 2);
+        assert_eq!(table[0].start_offset, CheckedInteger(100u64));
+        assert_eq!(table[0].end_offset, CheckedInteger(110u64));
+        assert_eq!(table[0].start_decode, CheckedInteger(0i64));
+        assert_eq!(table[0].end_composition, CheckedInteger(1000i64));
+        assert_eq!(table[0].sample_description_index, 1);
+
+        assert_eq!(table[1].start_offset, CheckedInteger(200u64));
+        assert_eq!(table[1].end_offset, CheckedInteger(210u64));
+        assert_eq!(table[1].start_decode, CheckedInteger(1000i64));
+        assert_eq!(table[1].start_composition, CheckedInteger(1000i64));
+        assert_eq!(table[1].end_composition, CheckedInteger(2000i64));
+        assert_eq!(table[1].sample_description_index, 2);
+    }
+
+    #[test]
+    fn sample_table_reuses_description_for_samples_in_one_chunk() {
+        let track = sample_description_track(2, vec![(1, 2, 1), (2, 2, 2)], vec![100, 300], 4, 50);
+
+        let table = create_sample_table(&track, CheckedInteger(0)).expect("sample table");
+
+        assert_eq!(
+            table
+                .iter()
+                .map(|sample| sample.sample_description_index)
+                .collect::<std::vec::Vec<_>>(),
+            vec![1, 1, 2, 2]
+        );
+        assert_eq!(table[1].start_offset, CheckedInteger(150u64));
+        assert_eq!(table[1].end_offset, CheckedInteger(200u64));
+        assert_eq!(table[2].start_offset, CheckedInteger(300u64));
+        assert_eq!(table[3].end_offset, CheckedInteger(400u64));
+    }
+
+    #[test]
+    fn sample_table_rejects_out_of_range_description_index() {
+        for bad_index in [0u32, 3] {
+            let track = sample_description_track(
+                2,
+                vec![(1, 1, 1), (2, 1, bad_index)],
+                vec![100, 200],
+                2,
+                10,
+            );
+
+            assert!(create_sample_table(&track, CheckedInteger(0)).is_none());
+        }
+    }
 }

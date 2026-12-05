@@ -54,6 +54,7 @@ fn parse_sample_table() {
             end_composition: 1024.into(),
             start_decode: 0.into(),
             sync: true,
+            sample_description_index: 1,
         };
         let audio_indice_215 = Indice {
             start_offset: 283_550.into(),
@@ -62,6 +63,7 @@ fn parse_sample_table() {
             end_composition: 221184.into(),
             start_decode: 220160.into(),
             sync: true,
+            sample_description_index: 1,
         };
         assert_eq!(indice.length, 216);
         assert_eq!(*indice.indices.offset(0), audio_indice_0);
@@ -89,6 +91,7 @@ fn parse_sample_table() {
             end_composition: 888451.into(),
             start_decode: 873900.into(),
             sync: false,
+            sample_description_index: 1,
         };
         let video_indice_292 = Indice {
             start_offset: 280_855.into(),
@@ -97,6 +100,7 @@ fn parse_sample_table() {
             end_composition: 885450.into(),
             start_decode: 873901.into(),
             sync: false,
+            sample_description_index: 1,
         };
         // TODO: start_composition time in stagefright is 9905000, but it is 9904999 in parser, it
         //       could be rounding error.
@@ -109,6 +113,7 @@ fn parse_sample_table() {
             end_composition: 897451.into(),
             start_decode: 885900.into(),
             sync: false,
+            sample_description_index: 1,
         };
         let video_indice_296 = Indice {
             start_offset: 283_092.into(),
@@ -117,6 +122,7 @@ fn parse_sample_table() {
             end_composition: 897450.into(),
             start_decode: 885901.into(),
             sync: false,
+            sample_description_index: 1,
         };
 
         assert_eq!(indice.length, 297);
@@ -175,6 +181,7 @@ fn repeated_get_indice_table_returns_stable_pointer() {
             end_composition: 1024.into(),
             start_decode: 0.into(),
             sync: true,
+            sample_description_index: 1,
         };
         assert_eq!(*indice1.indices.offset(0), audio_indice_0);
 
@@ -226,6 +233,7 @@ fn parse_sample_table_with_elst() {
             end_composition: (-576).into(),
             start_decode: 0.into(),
             sync: true,
+            sample_description_index: 1,
         };
         let audio_indice_1 = Indice {
             start_offset: 7363.into(),
@@ -234,6 +242,7 @@ fn parse_sample_table_with_elst() {
             end_composition: 448.into(),
             start_decode: 1024.into(),
             sync: true,
+            sample_description_index: 1,
         };
         let audio_indice_2 = Indice {
             start_offset: 7735.into(),
@@ -242,6 +251,7 @@ fn parse_sample_table_with_elst() {
             end_composition: 1472.into(),
             start_decode: 2048.into(),
             sync: true,
+            sample_description_index: 1,
         };
         assert_eq!(indice.length, 21);
         assert_eq!(*indice.indices.offset(0), audio_indice_0);
@@ -293,6 +303,7 @@ fn parse_sample_table_with_negative_ctts() {
             end_composition: 100.into(),
             start_decode: 0.into(),
             sync: true,
+            sample_description_index: 1,
         };
         let video_indice_1 = Indice {
             start_offset: 890.into(),
@@ -301,6 +312,7 @@ fn parse_sample_table_with_negative_ctts() {
             end_composition: 500.into(),
             start_decode: 100.into(),
             sync: false,
+            sample_description_index: 1,
         };
         let video_indice_2 = Indice {
             start_offset: 913.into(),
@@ -309,6 +321,7 @@ fn parse_sample_table_with_negative_ctts() {
             end_composition: 300.into(),
             start_decode: 200.into(),
             sync: false,
+            sample_description_index: 1,
         };
         let video_indice_3 = Indice {
             start_offset: 934.into(),
@@ -317,6 +330,7 @@ fn parse_sample_table_with_negative_ctts() {
             end_composition: 200.into(),
             start_decode: 300.into(),
             sync: false,
+            sample_description_index: 1,
         };
         assert_eq!(indice.length, 300);
         assert_eq!(*indice.indices.offset(0), video_indice_0);
@@ -370,6 +384,7 @@ fn parse_sample_table_with_surplus_stco_entry() {
                 end_composition: 512.into(),
                 start_decode: 0.into(),
                 sync: true,
+                sample_description_index: 1,
             }
         );
         assert_eq!(
@@ -381,6 +396,7 @@ fn parse_sample_table_with_surplus_stco_entry() {
                 end_composition: 1024.into(),
                 start_decode: 1024.into(),
                 sync: false,
+                sample_description_index: 1,
             }
         );
 
